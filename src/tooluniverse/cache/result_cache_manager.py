@@ -298,12 +298,15 @@ class ResultCacheManager:
 
     def delete(self, *, namespace: str, version: str, cache_key: str):
         composed = self.compose_key(namespace, version, cache_key)
-        self.memory.delete(composed)
-        if self.persistent:
+        # A store that is still queued would bring the entry back
+        self.flush()
+        if persistent := self.persistent:
             try:
-                self.persistent.delete(composed)
+                persistent.delete(composed)
             except Exception as exc:
                 logger.warning("Persistent cache delete failed: %s", exc)
+        # Last, so that a get() in another thread cannot reload it from the file
+        self.memory.delete(composed)
 
     def clear(self, namespace: Optional[str] = None):
         if namespace:

@@ -83,3 +83,46 @@ def test_explicit_persistence_failure_remains_actionable(monkeypatch, caplog):
         assert "using memory only" in caplog.text
     finally:
         manager.close()
+
+
+def test_delete_removes_an_entry_that_is_still_queued(tmp_path, monkeypatch):
+    """A queued write must not bring a deleted entry back."""
+    manager = ResultCacheManager(
+        persistent_path=str(tmp_path / "cache.sqlite"), async_persist=True
+    )
+    key = {"namespace": "tool", "version": "v1", "cache_key": "key"}
+    write = manager.persistent.set
+
+    def slow_write(**job):
+        time.sleep(0.1)
+        write(**job)
+
+    monkeypatch.setattr(manager.persistent, "set", slow_write)
+    try:
+        manager.set(**key, value="old")
+        manager.delete(**key)
+        manager.flush()
+        assert manager.get(**key) is None
+        assert list(manager.dump()) == []
+    finally:
+        manager.close()
+
+
+def test_get_during_delete_does_not_keep_the_entry(tmp_path, monkeypatch):
+    """A get() that runs just before the row is deleted must not leave a copy in memory."""
+    manager = ResultCacheManager(persistent_path=str(tmp_path / "cache.sqlite"))
+    key = {"namespace": "tool", "version": "v1", "cache_key": "key"}
+    manager.set(**key, value="old")
+    manager.flush()
+    delete = manager.persistent.delete
+
+    def read_then_delete(cache_key):
+        manager.get(**key)  # what another thread could do at this moment
+        delete(cache_key)
+
+    monkeypatch.setattr(manager.persistent, "delete", read_then_delete)
+    try:
+        manager.delete(**key)
+        assert manager.get(**key) is None
+    finally:
+        manager.close()
